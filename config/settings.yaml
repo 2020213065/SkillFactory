@@ -1,0 +1,36 @@
+# ---------------------------------------------------------------------------
+# SkillsFactory main settings
+# Non-sensitive, structural configuration. Secrets go in .env (SF_* env vars).
+# ---------------------------------------------------------------------------
+
+tenant_id: default
+
+server:
+  host: 0.0.0.0
+  port: 8080
+  log_level: INFO
+  cors_origins:
+    - "*"
+
+mongo:
+  uri: mongodb://localhost:27017
+  db_name: skillsfactory
+
+embedding:
+  # Primary provider. Supported: kimi | openai_compatible | dashscope | zhipu
+  # NOTE: Kimi embedding availability must be POC-verified before M1 ends.
+  # If unavailable, switch `primary` to a working provider without changing
+  # application code — all providers share the OpenAI-compatible /embeddings shape.
+  primary: kimi
+  fallback: null
+  model: moonshot-v1-embedding
+  dim: 1024
+  api_base: https://api.moonshot.cn/v1
+  cache_path: var/embedding_cache.sqlite
+  timeout_seconds: 15.0
+  max_retries: 3
+
+faiss:
+  persist_dir: var/faiss
+  index_type: IndexFlatIP
+  persist_interval_seconds: 21600   # 6h

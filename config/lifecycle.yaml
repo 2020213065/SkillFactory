@@ -1,0 +1,36 @@
+# ---------------------------------------------------------------------------
+# Lifecycle daemon schedules & thresholds.
+# ---------------------------------------------------------------------------
+
+lifecycle:
+  size_monitor:
+    enabled: true
+    on: "skill_updated"        # 触发时机
+    max_tokens: 2000
+    max_steps: 15
+    action: mark_needs_split
+
+  dedup_inspector:
+    enabled: true
+    cron: "0 2 * * 0"          # 每周日 02:00
+    similarity_threshold: 0.85
+    action: mark_needs_merge
+
+  archiver:
+    enabled: true
+    cron: "0 3 * * *"          # 每天 03:00
+    unused_days: 30
+    min_success_rate: 0.3
+    action: archive
+
+  constraint_digest:
+    enabled: true
+    cron: "0 4 * * *"          # 每天 04:00
+    lookback_days: 7
+
+  git_archiver:
+    enabled: true
+    repo_path: skills
+    branch: main
+    auto_push: false            # 初期不推远端
+    remote: null

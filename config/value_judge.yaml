@@ -1,0 +1,73 @@
+# ---------------------------------------------------------------------------
+# value_judge — rule-first scoring with LLM fallback in the gray zone.
+# Full score = sum(dimension.weight). Default total = 10.
+# ---------------------------------------------------------------------------
+
+value_judge:
+  enabled: true
+  mode: rule_first         # rule_first | llm_only | hybrid
+
+  dimensions:
+
+    reproducibility:        # 工作流可复现性
+      weight: 3.0
+      signals:
+        - name: has_tool_calls
+          type: count
+          field: "snapshot.tool_calls"
+          thresholds: [3, 6, 10]         # -> [1, 2, 3] 分（线性映射到 weight）
+
+        - name: has_clear_input_output
+          type: regex_any
+          patterns:
+            - "输入[:：]"
+            - "输出[:：]"
+            - "结果[:：]"
+          score: 1.0
+
+    generality:             # 问题通用性
+      weight: 2.5
+      signals:
+        - name: no_hardcoded_user_info
+          type: regex_none       # 命中模式则扣 score
+          patterns:
+            - "\\b1[3-9]\\d{9}\\b"     # 手机号
+            - "\\w+@\\w+\\.\\w+"        # 邮箱
+          score: 1.5
+
+        - name: abstract_keywords
+          type: keyword_any
+          keywords: [通用, 批量, 模板, 流程, 最佳实践]
+          score: 1.0
+
+    tool_completeness:      # 工具链完整性
+      weight: 2.0
+      signals:
+        - name: tool_diversity
+          type: unique_count
+          field: "snapshot.tool_calls[].name"
+          thresholds: [2, 3, 5]
+
+    domain_focus:           # 领域聚焦度
+      weight: 2.5
+      signals:
+        - name: category_hit
+          type: category_match
+          required: true
+          score: 2.5
+
+  thresholds:
+    discard: 4.0             # < 4  丢弃
+    candidate: 7.0           # [4, 7) 候选池
+    immediate: 7.0           # >= 7 立即进入 Creator/Updater
+
+  candidate_pool:
+    similarity_threshold: 0.75
+    aggregate_trigger: 3
+    ttl_hours: 72
+
+  llm_fallback:
+    trigger: score_in_gray_zone
+    gray_zone: [3.5, 4.5]
+    model: moonshot-v1-8k
+    max_tokens: 200

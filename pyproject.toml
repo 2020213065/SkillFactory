@@ -1,0 +1,76 @@
+[project]
+name = "skillsfactory"
+version = "0.1.0"
+description = "SkillsFactory - Skill lifecycle platform for multi-agent systems"
+authors = [
+    { name = "eggyjiang", email = "eggyjiang@tencent.com" },
+]
+requires-python = ">=3.11, <3.13"
+readme = "README.md"
+license = { text = "Proprietary" }
+
+dependencies = [
+    # Web 服务
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+
+    # 存储
+    "motor>=3.6.0",              # Mongo async driver
+    "pymongo>=4.9.0",
+    "faiss-cpu>=1.9.0",
+    "numpy>=1.26.0,<3.0.0",
+
+    # 配置与日志
+    "pyyaml>=6.0.2",
+    "structlog>=24.4.0",
+    "python-json-logger>=2.0.7",
+
+    # HTTP 客户端（调用 Kimi / 其它 embedding）
+    "httpx>=0.28.0",
+    "tenacity>=9.0.0",           # 重试
+
+    # 工具
+    "click>=8.1.7",              # CLI
+    "python-dotenv>=1.0.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "pytest-cov>=6.0.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+    "ipython>=8.28.0",
+]
+
+[project.scripts]
+skillsfactory = "skillsfactory.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11.7,<0.12.0"]
+build-backend = "uv_build"
+
+# ---------------------------------------------------------------------------
+# Tooling
+# ---------------------------------------------------------------------------
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+
+[tool.mypy]
+python_version = "3.11"
+strict = false
+ignore_missing_imports = true

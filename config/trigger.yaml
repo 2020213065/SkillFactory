@@ -1,0 +1,29 @@
+# ---------------------------------------------------------------------------
+# Trigger Engine configuration.
+# ---------------------------------------------------------------------------
+
+trigger:
+  tool_intensive:
+    enabled: true
+    min_tool_calls: 10        # 达到 N 轮工具调用
+    window_scope: session     # session | recent_n
+    cooldown_seconds: 300     # 同 session 再次触发冷却
+
+  summarize_hint:
+    enabled: true
+    # 模型在 response 中包含以下任意标签即触发
+    patterns:
+      - "<summarize_hint"
+      - "<summarize_hint/>"
+
+  session_idle:
+    enabled: true
+    idle_hours: 2
+
+  manual:
+    enabled: true
+
+  # Snapshot 入库前必须做 PII 脱敏
+  pii_redaction:
+    enabled: true
+    strict: true

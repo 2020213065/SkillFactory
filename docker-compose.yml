@@ -1,0 +1,37 @@
+services:
+  mongo:
+    image: mongo:7
+    container_name: sf-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  skillsfactory:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sf-app
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      SF_MONGO_URI: mongodb://mongo:27017
+      SF_KIMI_API_KEY: ${SF_KIMI_API_KEY:-}
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./config:/app/config:ro
+      - ./skills:/app/skills
+      - sf_var:/app/var
+
+volumes:
+  mongo_data:
+  sf_var:

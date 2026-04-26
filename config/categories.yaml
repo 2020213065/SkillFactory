@@ -1,0 +1,39 @@
+# ---------------------------------------------------------------------------
+# Eight fixed top-level categories. Small tags (tag_l2) are free-form.
+# Creator MUST pick exactly one `id` from this list when emitting a new skill.
+# Keywords are used by value_judge `category_match` signal AND by the retriever
+# as a pre-filter before the vector search.
+# ---------------------------------------------------------------------------
+
+categories:
+  - id: devops
+    name: "DevOps 与运维"
+    keywords: [部署, docker, k8s, kubernetes, ci/cd, 监控, 日志, 告警, 容器, 镜像]
+
+  - id: data_eng
+    name: "数据工程"
+    keywords: [etl, 数据仓库, spark, flink, sql, 数据清洗, 数据同步, 数据建模]
+
+  - id: backend_dev
+    name: "后端开发"
+    keywords: [api, 接口, 服务, trpc, grpc, 微服务, 后端, restful, rpc]
+
+  - id: frontend_dev
+    name: "前端开发"
+    keywords: [react, vue, css, 组件, 页面, 前端, html, livewire, flux]
+
+  - id: ai_agent
+    name: "AI 与 Agent"
+    keywords: [llm, prompt, agent, rag, embedding, 大模型, 智能体, skill, 向量]
+
+  - id: security
+    name: "安全与合规"
+    keywords: [漏洞, 加密, 鉴权, 合规, 审计, 权限, 认证, pii, 脱敏]
+
+  - id: business_flow
+    name: "业务流程"
+    keywords: [审批, 工单, crm, erp, 业务流程, 流程引擎, 工作流]
+
+  - id: troubleshooting
+    name: "故障排查"
+    keywords: [排查, 报错, 定位, 修复, "root cause", 故障, 异常, debug, 问题]

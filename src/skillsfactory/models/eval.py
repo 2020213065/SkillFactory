@@ -11,7 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from skillsfactory.models.common import EvalVerdict, SkillCategory, utc_now
+from skillsfactory.models.common import EvalVerdict, SkillCategory, SkillType, utc_now
 
 
 class SignalHit(BaseModel):
@@ -38,6 +38,7 @@ class EvalReport(BaseModel):
     max_score: float                    # sum(weight), usually 10.0
     verdict: EvalVerdict
     category_guess: SkillCategory | None = None
+    skill_type_guess: SkillType | None = None   # v2: orthogonal action facet
     dimensions: list[DimensionScore] = Field(default_factory=list)
     llm_fallback_used: bool = False
     llm_fallback_verdict: EvalVerdict | None = None

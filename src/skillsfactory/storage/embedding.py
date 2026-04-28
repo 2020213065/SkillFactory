@@ -1,7 +1,15 @@
-"""Embedding providers.
+"""Embedding providers — fully pluggable.
 
-We standardise on the OpenAI-compatible ``POST /embeddings`` shape so that
-swapping Kimi for Dashscope / Zhipu / OpenAI becomes a one-line config change.
+Two provider families are supported out of the box:
+
+* :class:`OpenAICompatibleProvider` — any service that exposes the OpenAI
+  ``POST /embeddings`` shape (Kimi / OpenAI / Dashscope / Zhipu / private
+  gateways). Swapping between them is a one-line YAML change.
+* :class:`LocalEmbeddingProvider` — runs a sentence-transformers model
+  in-process. No API key, no network, no per-call cost.
+
+The :class:`EmbeddingService` facade is what the rest of the codebase depends
+on; it handles the SQLite cache and optional fallback chain.
 
 Cache layer
 -----------
@@ -26,7 +34,12 @@ from tenacity import (
     wait_exponential,
 )
 
-from skillsfactory.config import EmbeddingConfig, ROOT_DIR
+from skillsfactory.config import (
+    ROOT_DIR,
+    EmbeddingConfig,
+    resolve_api_base,
+    resolve_api_key,
+)
 from skillsfactory.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -47,10 +60,16 @@ class EmbeddingProvider(abc.ABC):
         """Compute embeddings without touching the cache."""
 
 
+class EmbeddingError(RuntimeError):
+    """Non-retryable embedding failure."""
+
+
 # ---------------------------------------------------------------------------
-# OpenAI-compatible provider (Kimi, Dashscope, Zhipu, OpenAI, ...)
+# OpenAI-compatible provider (Kimi, OpenAI, Dashscope, Zhipu, ...)
 # ---------------------------------------------------------------------------
 class OpenAICompatibleProvider(EmbeddingProvider):
+    """HTTP provider speaking the OpenAI ``/embeddings`` shape."""
+
     def __init__(
         self,
         name: str,
@@ -63,6 +82,8 @@ class OpenAICompatibleProvider(EmbeddingProvider):
     ) -> None:
         if not api_key:
             raise ValueError(f"{name}: api_key is required")
+        if not api_base:
+            raise ValueError(f"{name}: api_base is required")
         self.name = name
         self.model = model
         self.dim = dim
@@ -116,8 +137,79 @@ class OpenAICompatibleProvider(EmbeddingProvider):
         return vecs
 
 
-class EmbeddingError(RuntimeError):
-    """Non-retryable embedding failure."""
+# ---------------------------------------------------------------------------
+# Local provider (sentence-transformers)
+# ---------------------------------------------------------------------------
+class LocalEmbeddingProvider(EmbeddingProvider):
+    """Run a sentence-transformers model in-process.
+
+    Zero API cost, zero network. The model is loaded lazily on the first
+    :meth:`embed_raw` call so the optional dependency is only required when
+    the user actually selects ``provider: local``.
+
+    The declared ``dim`` from config is treated as a hint. If the loaded
+    model reports a different dimension, we overwrite ``self.dim`` and log a
+    warning — the :class:`FaissStore` is constructed off this value so tests
+    should pass a matching ``dim`` up front.
+    """
+
+    def __init__(
+        self,
+        *,
+        model_path: str,
+        dim: int,
+        device: str = "cpu",
+        normalize: bool = True,
+    ) -> None:
+        self.name = "local"
+        self.model = model_path
+        self.dim = dim
+        self._device = device
+        self._normalize = normalize
+        self._impl = None  # lazy-loaded SentenceTransformer
+
+    def _load(self) -> None:
+        if self._impl is not None:
+            return
+        try:
+            from sentence_transformers import SentenceTransformer
+        except ImportError as e:  # noqa: BLE001
+            raise EmbeddingError(
+                "provider=local requires the optional 'local-embedding' extra. "
+                "Install with: uv sync --extra local-embedding"
+            ) from e
+        self._impl = SentenceTransformer(self.model, device=self._device)
+        try:
+            real_dim = int(self._impl.get_sentence_embedding_dimension())  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            real_dim = self.dim
+        if real_dim and real_dim != self.dim:
+            log.warning(
+                "embedding.local.dim_override",
+                declared=self.dim,
+                actual=real_dim,
+                model=self.model,
+            )
+            self.dim = real_dim
+
+    async def embed_raw(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        self._load()
+        assert self._impl is not None
+        # sentence-transformers is sync and CPU-bound. Offload to a thread so
+        # we don't block the event loop.
+        import asyncio
+
+        def _encode() -> list[list[float]]:
+            vecs = self._impl.encode(  # type: ignore[union-attr]
+                texts,
+                normalize_embeddings=self._normalize,
+                convert_to_numpy=True,
+            )
+            return [v.tolist() for v in vecs]
+
+        return await asyncio.to_thread(_encode)
 
 
 # ---------------------------------------------------------------------------
@@ -189,7 +281,7 @@ class EmbeddingService:
     """Facade used by retriever / creator / dedup.
 
     - Reads cache first, only sends misses to the provider.
-    - On provider failure, propagates the error (caller decides fallback).
+    - On provider failure, falls back through the optional fallback chain.
     """
 
     def __init__(
@@ -232,7 +324,7 @@ class EmbeddingService:
                 # (Cache is keyed by primary model; fallback results are one-shot.)
                 fallback_vecs = dict(zip([keys[i] for i in miss_idx], fresh))
                 out: list[list[float]] = []
-                for i, k in enumerate(keys):
+                for _, k in enumerate(keys):
                     out.append(cached[k] if k in cached else fallback_vecs[k])
                 return out
 
@@ -250,23 +342,70 @@ class EmbeddingService:
 
 
 # ---------------------------------------------------------------------------
-# Factory
+# Provider factory
 # ---------------------------------------------------------------------------
-def build_embedding_service(cfg: EmbeddingConfig, api_key: str) -> EmbeddingService:
-    """Build an EmbeddingService from configuration.
+def build_provider(cfg: EmbeddingConfig) -> EmbeddingProvider:
+    """Construct a provider from :class:`EmbeddingConfig`.
 
-    `cfg.primary` is a provider name; today we only implement
-    OpenAI-compatible providers, which covers Kimi / Dashscope / Zhipu /
-    OpenAI with just the api_base + model change.
+    Raises :class:`EmbeddingError` when a required credential is missing or
+    when ``provider`` names an unsupported backend.
     """
-    primary = OpenAICompatibleProvider(
-        name=cfg.primary,
-        api_base=cfg.api_base,
+    provider = (cfg.provider or "").strip().lower()
+
+    if provider == "local":
+        return LocalEmbeddingProvider(
+            model_path=cfg.local_model_path,
+            dim=cfg.dim,
+            device=cfg.local_device,
+            normalize=cfg.local_normalize,
+        )
+
+    # Everything else is OpenAI-compatible HTTP.
+    api_base = resolve_api_base(provider, cfg.api_base)
+    api_key = resolve_api_key(provider, cfg.api_key_env)
+    if not api_base:
+        raise EmbeddingError(
+            f"embedding.provider={provider!r} has no api_base. "
+            "Set `api_base` in config/settings.yaml (or pick a known preset)."
+        )
+    if not api_key:
+        raise EmbeddingError(
+            f"embedding.provider={provider!r}: api key missing. "
+            f"Set the environment variable "
+            f"{cfg.api_key_env or _default_env_name(provider)!r}."
+        )
+    return OpenAICompatibleProvider(
+        name=provider,
+        api_base=api_base,
         api_key=api_key,
         model=cfg.model,
         dim=cfg.dim,
         timeout=cfg.timeout_seconds,
         max_retries=cfg.max_retries,
     )
+
+
+def _default_env_name(provider: str) -> str:
+    from skillsfactory.config import PROVIDER_PRESETS
+
+    return PROVIDER_PRESETS.get(provider, {}).get("api_key_env", "SF_*_API_KEY")
+
+
+def build_embedding_service(cfg: EmbeddingConfig) -> EmbeddingService:
+    """Build an :class:`EmbeddingService` from configuration.
+
+    Resolves api_base / api_key / fallback chain internally. Callers should
+    NOT pass api_key directly — set it in the appropriate env var and declare
+    the env var name in config (or rely on the provider preset).
+    """
+    primary = build_provider(cfg)
+    fallback = None
+    if cfg.fallback is not None:
+        try:
+            fallback = build_provider(cfg.fallback)
+        except EmbeddingError as e:
+            # Missing fallback shouldn't kill the service; just log & skip.
+            log.warning("embedding.fallback.unavailable", error=str(e))
+            fallback = None
     cache = SqliteEmbeddingCache(cfg.cache_path)
-    return EmbeddingService(primary, cache)
+    return EmbeddingService(primary, cache, fallback=fallback)

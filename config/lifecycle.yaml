@@ -34,3 +34,12 @@ lifecycle:
     branch: main
     auto_push: false            # 初期不推远端
     remote: null
+
+  updater:
+    enabled: true
+    cron: "0 5 * * *"           # 每天 05:00，跑在 dedup/archiver/digest 之后
+    split:
+      max_per_run: 10           # 单轮最多处理多少个 needs_split parent
+    merge:
+      max_per_run: 20           # 单轮最多处理多少条 dedup_reports
+      min_dedup_score: 0.85     # 低于该阈值的 pair 只记录不合并

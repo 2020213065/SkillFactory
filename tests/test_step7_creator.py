@@ -210,9 +210,24 @@ async def test_no_api_key_goes_straight_to_template() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unknown_cluster_id_maps_to_troubleshooting() -> None:
+async def test_unknown_cluster_id_maps_to_backend_default() -> None:
+    # v2 taxonomy: `troubleshooting` is no longer a category — it's an
+    # orthogonal SkillType. Unknown cluster ids therefore fall back to
+    # the v2 "general-purpose" canonical default, `backend`.
     draft = await _agent(api_key="").draft(_cluster(cid="not-a-category"))
-    assert draft.category is SkillCategory.troubleshooting
+    assert draft.category is SkillCategory.backend
+
+
+@pytest.mark.asyncio
+async def test_cluster_id_troubleshooting_maps_to_skill_type() -> None:
+    # Historically ``cid="troubleshooting"`` set category=troubleshooting.
+    # Under v2 the category falls to ``backend`` (via the deprecated alias
+    # map) and the "action facet" is captured on :class:`SkillType`.
+    from skillsfactory.models.common import SkillType
+
+    draft = await _agent(api_key="").draft(_cluster(cid="troubleshooting"))
+    assert draft.category is SkillCategory.backend
+    assert draft.skill_type is SkillType.troubleshooting
 
 
 @pytest.mark.asyncio

@@ -48,13 +48,29 @@ value_judge:
           field: "snapshot.tool_calls[].name"
           thresholds: [2, 3, 5]
 
-    domain_focus:           # 领域聚焦度
+    domain_focus:           # 领域聚焦度 — v2 三信号组合
+      # 总权重保持 2.5，但拆成三条正交信号：
+      #   * category_match  1.5  — L1 领域命中（原来的单一信号）
+      #   * type_match      0.6  — 动作维（how_to / troubleshooting / ...）
+      #   * tag_overlap     0.4  — 自由标签与查询上下文的重叠度
+      # 三条 score 之和恰为 2.5；引擎在维度内封顶到 weight，任一条缺数据
+      # 都不会把其他条拖下水。
       weight: 2.5
       signals:
         - name: category_hit
           type: category_match
           required: true
-          score: 2.5
+          score: 1.5
+
+        - name: skill_type_hit
+          type: type_match
+          score: 0.6
+
+        - name: tag_overlap_hit
+          type: tag_overlap
+          field: "snapshot.tags"
+          ref_field: "snapshot.query_tags"
+          score: 0.4
 
   thresholds:
     discard: 4.0             # < 4  丢弃

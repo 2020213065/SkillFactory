@@ -54,23 +54,24 @@ class Container:
         await self.faiss.load_or_init()
         await self.faiss.start_background_persist()
 
-        # Embedding service is optional at boot: if api_key is missing we
-        # allow the service to start anyway (retriever will 503 cleanly).
-        if self.settings.kimi_api_key:
-            try:
-                self.embeddings = build_embedding_service(
-                    self.settings.embedding, self.settings.kimi_api_key
-                )
-                log.info(
-                    "embedding.ready",
-                    provider=self.settings.embedding.primary,
-                    model=self.settings.embedding.model,
-                )
-            except Exception as e:  # noqa: BLE001
-                log.warning("embedding.init_failed", error=str(e))
-                self.embeddings = None
-        else:
-            log.warning("embedding.disabled_no_api_key")
+        # Embedding service. For remote providers we need an API key to even
+        # attempt a call — if it's missing we log & skip (retriever will 503
+        # cleanly). `local` provider needs no key, so always try to start.
+        try:
+            self.embeddings = build_embedding_service(self.settings.embedding)
+            log.info(
+                "embedding.ready",
+                provider=self.settings.embedding.provider,
+                model=self.settings.embedding.model,
+                dim=self.embeddings.dim,
+            )
+        except Exception as e:  # noqa: BLE001
+            log.warning(
+                "embedding.disabled",
+                provider=self.settings.embedding.provider,
+                error=str(e),
+            )
+            self.embeddings = None
 
         # Lifecycle daemons last — they depend on everything above.
         # Imported locally to avoid a circular import (lifecycle modules

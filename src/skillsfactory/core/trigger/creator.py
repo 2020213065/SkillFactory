@@ -26,10 +26,14 @@ from typing import Any
 
 import httpx
 
-from skillsfactory.config import Settings, get_settings
+from skillsfactory.config import Settings, get_settings, resolve_llm_credentials
 from skillsfactory.core.trigger.clusterer import Cluster
 from skillsfactory.logging_setup import get_logger
-from skillsfactory.models.common import SkillCategory
+from skillsfactory.models.common import (
+    SkillCategory,
+    SkillType,
+    canonical_category,
+)
 
 log = get_logger(__name__)
 
@@ -44,6 +48,7 @@ class CreatorDraft:
     name: str                          # slug-safe: matches ``^[a-z0-9-]+$``
     description: str                   # 8..500 chars
     category: SkillCategory
+    skill_type: SkillType              # v2 taxonomy — orthogonal action facet
     tags: list[str]
     skill_md: str                      # >= 20 chars
     source_event_ids: list[str]
@@ -57,10 +62,15 @@ _SYSTEM_PROMPT = (
     "你是 SkillsFactory 的 Skill 初稿生成器。"
     "你的任务：把若干条同类经验快照合并成一份可被 Agent 直接执行的 SKILL.md。"
     "必须严格输出一个 JSON 对象（不要 Markdown 代码块，不要解释），字段如下："
-    '{"name": string, "description": string, "tags": string[], "body": string}。'
+    '{"name": string, "description": string, "skill_type": string, '
+    '"tags": string[], "body": string}。'
     "要求："
     "- name：英文小写短横线风格（仅 a-z / 0-9 / -），3~40 字符，描述技能主干。"
     "- description：一句话中文描述，20~180 字，说明适用场景与输出。"
+    "- skill_type：动作维标签，必须从 "
+    "[\"how_to\", \"troubleshooting\", \"best_practice\", \"reference\"] "
+    "中选一个。how_to=面向操作步骤，troubleshooting=问题排查/修复，"
+    "best_practice=规范/约定/建议，reference=速查手册/文档索引。"
     "- tags：3~6 个小写英文标签数组，每个不超过 20 字符。"
     "- body：完整的 SKILL.md 正文，必须包含 '## Steps' 小节和可执行的步骤列表；"
     "  用 Markdown 表达；至少 100 字符。"
@@ -80,15 +90,19 @@ class CreatorAgent:
         settings: Settings | None = None,
         api_key: str | None = None,
         api_base: str | None = None,
-        model: str = "moonshot-v1-8k",
-        timeout: float = 30.0,
+        model: str | None = None,
+        timeout: float | None = None,
         max_tokens: int = 1200,
     ) -> None:
         s = settings or get_settings()
-        self._api_key = api_key if api_key is not None else (s.kimi_api_key or "")
-        self._api_base = (api_base or s.embedding.api_base).rstrip("/")
-        self._model = model
-        self._timeout = timeout
+        # Resolve from settings.llm by default; explicit overrides win.
+        default_base, default_key = resolve_llm_credentials(
+            s.llm, legacy_key=s.kimi_api_key or ""
+        )
+        self._api_key = api_key if api_key is not None else default_key
+        self._api_base = (api_base or default_base or "").rstrip("/")
+        self._model = model or s.llm.model or "moonshot-v1-8k"
+        self._timeout = timeout if timeout is not None else s.llm.timeout_seconds
         self._max_tokens = max_tokens
 
     # ------------------------------------------------------------------ API
@@ -100,21 +114,28 @@ class CreatorAgent:
         or a deterministic fallback built from the cluster payloads.
         """
         category = self._category_of(cluster)
+        default_skill_type = self._default_skill_type_for_cluster(cluster)
         payload_text = self._serialise_cluster(cluster)
 
-        llm_draft = await self._try_llm(payload_text, category, cluster)
+        llm_draft = await self._try_llm(
+            payload_text, category, default_skill_type, cluster
+        )
         if llm_draft is not None:
             return llm_draft
 
         log.info("creator.fallback_template", cluster=cluster.cluster_id)
-        return self._fallback(cluster, category)
+        return self._fallback(cluster, category, default_skill_type)
 
     # --------------------------------------------------------------- LLM path
 
     async def _try_llm(
-        self, payload_text: str, category: SkillCategory, cluster: Cluster
+        self,
+        payload_text: str,
+        category: SkillCategory,
+        default_skill_type: SkillType,
+        cluster: Cluster,
     ) -> CreatorDraft | None:
-        if not self._api_key:
+        if not self._api_key or not self._api_base:
             return None
         body = {
             "model": self._model,
@@ -156,7 +177,13 @@ class CreatorAgent:
             return None
 
         try:
-            return self._validate(parsed, cluster, category, llm_used=True)
+            return self._validate(
+                parsed,
+                cluster,
+                category,
+                default_skill_type=default_skill_type,
+                llm_used=True,
+            )
         except ValueError as e:
             log.warning("creator.llm.validation_failed", error=str(e))
             return None
@@ -165,12 +192,36 @@ class CreatorAgent:
 
     @staticmethod
     def _category_of(cluster: Cluster) -> SkillCategory:
-        """Cluster id → :class:`SkillCategory`; unknown → ``troubleshooting``."""
+        """Cluster id → canonical v2 :class:`SkillCategory`.
+
+        The cluster id is seeded by ``value_judge.category_match``, which may
+        still emit the deprecated ``backend_dev`` / ``frontend_dev`` /
+        ``business_flow`` / ``troubleshooting`` values. We normalise them via
+        :func:`canonical_category`; unknown ids fall back to ``backend`` —
+        the v2 \"general-purpose\" default (``troubleshooting`` is no longer
+        a category, it's a ``SkillType``).
+        """
         cid = (cluster.cluster_id or "").strip().lower()
-        try:
-            return SkillCategory(cid)
-        except ValueError:
-            return SkillCategory.troubleshooting
+        canonical = canonical_category(cid)
+        if canonical is not None:
+            return canonical
+        return SkillCategory.backend
+
+    @staticmethod
+    def _default_skill_type_for_cluster(cluster: Cluster) -> SkillType:
+        """Infer a default :class:`SkillType` from the raw cluster id.
+
+        Historically a cluster with id ``\"troubleshooting\"`` represented a
+        troubleshooting workflow; under the v2 taxonomy that category is
+        gone but we preserve the signal by mapping it onto
+        :attr:`SkillType.troubleshooting`. All other clusters default to
+        :attr:`SkillType.how_to` so the Creator produces step-oriented
+        SKILL.md by default.
+        """
+        cid = (cluster.cluster_id or "").strip().lower()
+        if cid == "troubleshooting":
+            return SkillType.troubleshooting
+        return SkillType.how_to
 
     @staticmethod
     def _serialise_cluster(cluster: Cluster) -> str:
@@ -231,6 +282,7 @@ class CreatorAgent:
         cluster: Cluster,
         category: SkillCategory,
         *,
+        default_skill_type: SkillType,
         llm_used: bool,
     ) -> CreatorDraft:
         """Enforce the Skill model contract; raises ``ValueError`` on failure."""
@@ -257,10 +309,27 @@ class CreatorAgent:
             if len(tags) >= 6:
                 break
 
+        # skill_type is optional in the LLM output — an unknown or missing
+        # value quietly falls back to the cluster-derived default instead of
+        # failing the whole draft, so a slightly-off LLM response still
+        # produces a usable skill.
+        raw_skill_type = obj.get("skill_type")
+        skill_type = default_skill_type
+        if isinstance(raw_skill_type, str):
+            try:
+                skill_type = SkillType(raw_skill_type.strip().lower())
+            except ValueError:
+                log.info(
+                    "creator.llm.skill_type_fallback",
+                    raw=raw_skill_type,
+                    fallback=default_skill_type.value,
+                )
+
         return CreatorDraft(
             name=name,
             description=description[:500],
             category=category,
+            skill_type=skill_type,
             tags=tags,
             skill_md=body,
             source_event_ids=cluster.source_event_ids,
@@ -269,7 +338,12 @@ class CreatorAgent:
 
     # ----------------------------------------------------- fallback template
 
-    def _fallback(self, cluster: Cluster, category: SkillCategory) -> CreatorDraft:
+    def _fallback(
+        self,
+        cluster: Cluster,
+        category: SkillCategory,
+        skill_type: SkillType,
+    ) -> CreatorDraft:
         """Deterministic template so the pipeline works without an LLM."""
         # Derive a short slug from the most common word across cluster texts.
         keywords = self._top_keywords(cluster)
@@ -277,8 +351,8 @@ class CreatorAgent:
         name = self._slugify_name(f"{category.value}-{slug_suffix}")
 
         description = (
-            f"从 {cluster.size} 条 {category.value} 类经验快照聚合的初稿技能"
-            f"（关键词：{', '.join(keywords[:3]) or '无'}）。"
+            f"从 {cluster.size} 条 {category.value}/{skill_type.value} 类经验快照"
+            f"聚合的初稿技能（关键词：{', '.join(keywords[:3]) or '无'}）。"
             "建议人工 review 后再启用。"
         )
 
@@ -295,6 +369,7 @@ class CreatorAgent:
             "",
             "## Context",
             f"类别：{category.value}",
+            f"类型：{skill_type.value}",
             f"关键词：{', '.join(keywords[:5]) or '—'}",
             "",
             "## Steps",
@@ -314,6 +389,7 @@ class CreatorAgent:
             name=name,
             description=description[:500],
             category=category,
+            skill_type=skill_type,
             tags=tags,
             skill_md=body,
             source_event_ids=cluster.source_event_ids,

@@ -46,6 +46,13 @@ dev = [
     "ipython>=8.28.0",
 ]
 
+# Install with `uv sync --extra local-embedding` to use provider=local.
+# sentence-transformers pulls in torch + transformers (~2GB). Only install
+# when you actually plan to run embeddings locally.
+local-embedding = [
+    "sentence-transformers>=3.0.0",
+]
+
 [project.scripts]
 skillsfactory = "skillsfactory.cli:main"
 

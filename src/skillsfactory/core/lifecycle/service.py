@@ -142,6 +142,7 @@ class SkillService:
             name=req.name,
             description=req.description,
             category=req.category,
+            skill_type=req.skill_type,
             tags=req.tags,
             skill_md=req.skill_md,
             references=req.references,
@@ -188,6 +189,7 @@ class SkillService:
             name=req.name,
             description=req.description,
             category=req.category,
+            skill_type=req.skill_type,
             tags=req.tags,
             skill_md=req.skill_md,
             references=req.references,
@@ -245,6 +247,132 @@ class SkillService:
         )
         await self._emit_updated(skill_id)
         return fresh
+
+    # -- updater-agent write helpers ---------------------------------------
+
+    async def deprecate(
+        self,
+        skill_id: str,
+        *,
+        reason: str,
+        expected_version: int | None = None,
+        superseded_by: list[str] | None = None,
+    ) -> Skill:
+        """Mark a skill as ``deprecated`` on its latest version.
+
+        Used by the Updater Agent after a split / merge: the source skill
+        is no longer the right thing to surface, but its document is kept
+        around for history. Unlike :meth:`update` / :meth:`patch` we do
+        **not** bump the version — deprecation is a status change, not a
+        content edit. Side-effects deliberately kept minimal:
+
+        * No new row in ``skill_versions`` (nothing to archive; the
+          latest version is already mirrored).
+        * No re-embedding — deprecated skills stay searchable until the
+          Archiver flips them to ``archived`` and the retriever filter
+          drops them.
+        * We do **not** emit ``skill_updated`` — that event fans out to
+          SizeMonitor & GitArchiver, both of which would churn on what is
+          really just a pointer flip.
+
+        Idempotent: re-calling on an already-deprecated skill is a no-op
+        and returns the current document.
+        """
+        current = await self.get_latest(skill_id)
+        if expected_version is not None and current.version != expected_version:
+            raise OptimisticLockError(
+                f"{skill_id}: expected v{expected_version}, db has v{current.version}"
+            )
+
+        if current.status == SkillStatus.deprecated.value:
+            # Already deprecated → treat as success. Don't touch supersedes
+            # so repeated calls don't overwrite the first winner.
+            return current
+
+        mongo = self._c.mongo
+        now = utc_now()
+        set_doc: dict[str, Any] = {
+            "status": SkillStatus.deprecated.value,
+            "updated_at": now,
+        }
+        # ``Skill.supersedes`` is a single str slot. If caller passed a
+        # list we stash the first winner (merge case always has one) and
+        # let ``source_event_ids`` carry additional links in the split
+        # case via a tagged entry. The history collection keeps the whole
+        # picture regardless.
+        if superseded_by:
+            set_doc["supersedes"] = superseded_by[0]
+
+        res = await mongo.collection(mongo.C_SKILLS).update_one(
+            {
+                "skill_id": skill_id,
+                "version": current.version,
+                "is_latest": True,
+            },
+            {"$set": set_doc},
+        )
+        if res.matched_count == 0:
+            raise OptimisticLockError(
+                f"{skill_id}: concurrent update, could not deprecate v{current.version}"
+            )
+
+        log.info(
+            "skill.deprecated",
+            skill_id=skill_id,
+            version=current.version,
+            reason=reason,
+            superseded_by=superseded_by,
+        )
+
+        fresh_doc = await mongo.collection(mongo.C_SKILLS).find_one(
+            {"skill_id": skill_id, "version": current.version}
+        )
+        assert fresh_doc is not None  # we just wrote it
+        return Skill.from_mongo(fresh_doc)
+
+    async def add_redirect(
+        self,
+        from_skill_id: str,
+        to_skill_id: str,
+        *,
+        reason: str = "merged",
+    ) -> bool:
+        """Register a permanent ``from → to`` redirect.
+
+        Returns ``True`` if a new redirect was inserted, ``False`` if an
+        equivalent entry already exists (same ``to_skill_id``). A conflict
+        with a *different* target raises :class:`OptimisticLockError` —
+        keeps the caller from silently overwriting history.
+        """
+        mongo = self._c.mongo
+        coll = mongo.collection(mongo.C_SKILL_REDIRECTS)
+
+        existing = await coll.find_one({"from_skill_id": from_skill_id})
+        if existing is not None:
+            if existing.get("to_skill_id") == to_skill_id:
+                return False
+            raise OptimisticLockError(
+                f"redirect {from_skill_id} already points to "
+                f"{existing.get('to_skill_id')!r}, refusing to override with "
+                f"{to_skill_id!r}"
+            )
+
+        await coll.insert_one(
+            {
+                "_id": from_skill_id,
+                "from_skill_id": from_skill_id,
+                "to_skill_id": to_skill_id,
+                "reason": reason,
+                "created_at": utc_now(),
+            }
+        )
+        log.info(
+            "skill.redirect_added",
+            from_skill_id=from_skill_id,
+            to_skill_id=to_skill_id,
+            reason=reason,
+        )
+        return True
 
     # -- usage feedback -----------------------------------------------------
 

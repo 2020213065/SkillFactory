@@ -24,7 +24,7 @@ import pytest
 
 from skillsfactory.core.trigger import Cluster, TriggerEngine
 from skillsfactory.core.trigger.creator import CreatorDraft
-from skillsfactory.models.common import SkillCategory
+from skillsfactory.models.common import SkillCategory, SkillType
 
 
 # ---------------------------------------------------------------- fake backend
@@ -117,9 +117,12 @@ class _StubCreator:
 
     @staticmethod
     def _default(cluster: Cluster) -> CreatorDraft:
+        # v2 taxonomy: `troubleshooting` is no longer a valid SkillCategory;
+        # fall back to ``backend`` when the cluster id isn't one of the 6
+        # canonical L1 values (mirrors CreatorAgent._category_of behaviour).
         cat = cluster.cluster_id if cluster.cluster_id in {
             c.value for c in SkillCategory
-        } else "troubleshooting"
+        } else "backend"
         # Name must match ^[a-z0-9\-]+$ — underscores in category values
         # (e.g. ``ai_agent``) need to be normalised.
         safe_cat = cat.replace("_", "-")
@@ -130,6 +133,7 @@ class _StubCreator:
                 "已覆盖主要步骤，可直接人工 review 后启用。"
             ),
             category=SkillCategory(cat),
+            skill_type=SkillType.how_to,
             tags=[safe_cat, "auto"],
             skill_md=(
                 f"# auto {cat}\n\n## Steps\n"

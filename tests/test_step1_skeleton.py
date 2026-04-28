@@ -10,7 +10,18 @@ from skillsfactory.config import get_settings
 def test_settings_load() -> None:
     s = get_settings()
     assert s.tenant_id == "default"
-    assert len(s.categories) == 8, "expected the 8 fixed categories"
+    # v2 taxonomy (2026-04-28): L1 收敛到 6 个 canonical 领域；老值仅保留在
+    # deprecated_aliases 段里做兼容读迁移。
+    assert len(s.categories) == 6, "expected 6 canonical v2 categories"
+    canonical_ids = {c["id"] for c in s.categories}
+    assert canonical_ids == {
+        "devops",
+        "data_eng",
+        "backend",
+        "frontend",
+        "ai_agent",
+        "security",
+    }
     assert s.value_judge.get("enabled") is True
 
 

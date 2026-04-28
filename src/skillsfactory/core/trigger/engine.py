@@ -187,6 +187,7 @@ class TriggerEngine:
             name=draft.name,
             description=draft.description,
             category=draft.category,
+            skill_type=draft.skill_type,
             tags=draft.tags,
             skill_md=draft.skill_md,
             references=[],

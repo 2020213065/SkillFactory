@@ -13,12 +13,15 @@ Grouping:
 from __future__ import annotations
 
 from skillsfactory.models.common import (
+    CANONICAL_CATEGORIES,
     EvalVerdict,
     FailureReasonType,
     RetrievalMode,
     SkillCategory,
     SkillStatus,
+    SkillType,
     TriggerType,
+    canonical_category,
     utc_now,
 )
 from skillsfactory.models.eval import (
@@ -45,12 +48,15 @@ from skillsfactory.models.skill import (
 
 __all__ = [
     # common
+    "CANONICAL_CATEGORIES",
     "EvalVerdict",
     "FailureReasonType",
     "RetrievalMode",
     "SkillCategory",
     "SkillStatus",
+    "SkillType",
     "TriggerType",
+    "canonical_category",
     "utc_now",
     # skill
     "Constraint",

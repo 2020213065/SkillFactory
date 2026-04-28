@@ -16,19 +16,55 @@ mongo:
   uri: mongodb://localhost:27017
   db_name: skillsfactory
 
+# ---------------------------------------------------------------------------
+# Embedding provider — fully pluggable.
+#
+# Supported `provider` values out of the box:
+#   kimi        → Moonshot (OpenAI-compatible)
+#   openai      → OpenAI
+#   dashscope   → Aliyun Bailian (OpenAI-compatible)
+#   zhipu       → Zhipu GLM (OpenAI-compatible)
+#   local       → sentence-transformers in-process (no key, no network)
+#   custom      → generic OpenAI-compatible; supply your own api_base
+#
+# `api_base` / `api_key_env` are looked up from a preset table based on
+# `provider`; set them here to override (e.g. private gateway). `api_key_env`
+# is the NAME of the environment variable that holds the secret.
+# ---------------------------------------------------------------------------
 embedding:
-  # Primary provider. Supported: kimi | openai_compatible | dashscope | zhipu
-  # NOTE: Kimi embedding availability must be POC-verified before M1 ends.
-  # If unavailable, switch `primary` to a working provider without changing
-  # application code — all providers share the OpenAI-compatible /embeddings shape.
-  primary: kimi
-  fallback: null
+  provider: kimi
   model: moonshot-v1-embedding
   dim: 1024
-  api_base: https://api.moonshot.cn/v1
+  # api_base: https://api.moonshot.cn/v1       # optional override
+  # api_key_env: SF_KIMI_API_KEY               # optional override
   cache_path: var/embedding_cache.sqlite
   timeout_seconds: 15.0
   max_retries: 3
+
+  # --- Local provider fields (only used when provider=local) ---
+  local_model_path: sentence-transformers/all-MiniLM-L6-v2
+  local_device: cpu                            # cpu | cuda | mps
+  local_normalize: true                        # L2-normalise for IndexFlatIP
+
+  # --- Optional fallback chain (same shape, one level deep) ---
+  # fallback:
+  #   provider: local
+  #   model: sentence-transformers/all-MiniLM-L6-v2
+  #   dim: 384
+  #   local_model_path: sentence-transformers/all-MiniLM-L6-v2
+
+# ---------------------------------------------------------------------------
+# LLM provider (chat / completion).
+# Orthogonal to embedding — you can run embeddings locally and LLM on Kimi,
+# or any other mix.
+# ---------------------------------------------------------------------------
+llm:
+  provider: kimi
+  model: moonshot-v1-8k
+  # api_base: https://api.moonshot.cn/v1
+  # api_key_env: SF_KIMI_API_KEY
+  timeout_seconds: 30.0
+  max_retries: 1
 
 faiss:
   persist_dir: var/faiss

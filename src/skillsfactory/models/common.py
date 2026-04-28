@@ -18,22 +18,87 @@ def utc_now() -> datetime:
 
 
 class SkillCategory(str, Enum):
-    """Eight fixed top-level categories, mirrors ``config/categories.yaml``.
+    """Top-level *technical domain* categories — v2 taxonomy.
 
-    The enum is the single source of truth for *code*; the YAML file is the
-    single source of truth for *keywords* / display names. Both must be kept
-    in sync — a startup assertion in :pyfunc:`skillsfactory.config.get_settings`
-    will be added when the admin UI lands.
+    v2 change log (2026-04-28, see docs/ARCHITECTURE.md §分类体系):
+
+    * L1 收敛到 6 类纯领域维度：devops / data_eng / backend / frontend /
+      ai_agent / security。``business_flow`` 归入 ``backend``。
+    * ``troubleshooting`` 作为"动作维"升级到独立的 :class:`SkillType`。
+    * 老 4 个枚举值（``backend_dev`` / ``frontend_dev`` / ``business_flow`` /
+      ``troubleshooting``）保留在 enum 中供历史数据读回，:func:`canonical_category`
+      在 ``Skill.from_mongo`` 路径上做别名映射，最终返回 6 个 canonical 值之一。
+
+    YAML ``config/categories.yaml`` 是关键词的唯一来源；两套旧值不在 YAML
+    中出现，Creator / Updater planner 也只从新 6 类里挑选。
     """
 
+    # ---- canonical v2 values ---------------------------------------------
     devops = "devops"
     data_eng = "data_eng"
-    backend_dev = "backend_dev"
-    frontend_dev = "frontend_dev"
+    backend = "backend"
+    frontend = "frontend"
     ai_agent = "ai_agent"
     security = "security"
-    business_flow = "business_flow"
+
+    # ---- deprecated, read-only aliases (preserved for backward compat) ---
+    backend_dev = "backend_dev"          # → backend
+    frontend_dev = "frontend_dev"        # → frontend
+    business_flow = "business_flow"      # → backend
+    troubleshooting = "troubleshooting"  # → backend (and skill_type=troubleshooting)
+
+
+# Ordered set of the canonical v2 L1 values (for validators / migrations).
+CANONICAL_CATEGORIES: tuple[SkillCategory, ...] = (
+    SkillCategory.devops,
+    SkillCategory.data_eng,
+    SkillCategory.backend,
+    SkillCategory.frontend,
+    SkillCategory.ai_agent,
+    SkillCategory.security,
+)
+
+
+# Deprecated → canonical map, used on read to quietly normalise old docs.
+_CATEGORY_ALIASES: dict[str, SkillCategory] = {
+    "backend_dev": SkillCategory.backend,
+    "frontend_dev": SkillCategory.frontend,
+    "business_flow": SkillCategory.backend,
+    "troubleshooting": SkillCategory.backend,
+}
+
+
+def canonical_category(value: str | SkillCategory | None) -> SkillCategory | None:
+    """Normalise a raw category string / enum to the canonical v2 value.
+
+    ``None``/empty → ``None``; unknown non-alias value → ``None`` (callers
+    decide whether to fall back to a default).
+    """
+    if value is None:
+        return None
+    raw = value.value if isinstance(value, SkillCategory) else str(value)
+    if not raw:
+        return None
+    if raw in _CATEGORY_ALIASES:
+        return _CATEGORY_ALIASES[raw]
+    try:
+        return SkillCategory(raw)
+    except ValueError:
+        return None
+
+
+class SkillType(str, Enum):
+    """Orthogonal "action" facet introduced in the v2 taxonomy.
+
+    Together with :class:`SkillCategory` it gives every skill a 2-D location
+    (``category × skill_type``). Free-form ``Skill.tags`` stay as the third
+    facet and are additionally consumed by the retriever / value_judge.
+    """
+
+    how_to = "how_to"
     troubleshooting = "troubleshooting"
+    best_practice = "best_practice"
+    reference = "reference"
 
 
 class SkillStatus(str, Enum):

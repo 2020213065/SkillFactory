@@ -26,9 +26,10 @@ from typing import Any
 
 from skillsfactory.core.evaluator.signals import (
     extract_category_guess,
+    extract_skill_type_guess,
     run_signal,
 )
-from skillsfactory.models.common import EvalVerdict, SkillCategory
+from skillsfactory.models.common import EvalVerdict, SkillCategory, SkillType
 from skillsfactory.models.eval import (
     DimensionScore,
     EvalReport,
@@ -71,6 +72,7 @@ class RuleEngine:
         dim_cfgs: dict[str, dict] = self._cfg.get("dimensions", {}) or {}
         dim_scores: list[DimensionScore] = []
         category_guess: SkillCategory | None = None
+        skill_type_guess: SkillType | None = None
 
         for dim_name, dim_cfg in dim_cfgs.items():
             weight = float(dim_cfg.get("weight", 0))
@@ -88,6 +90,8 @@ class RuleEngine:
                 dim_total += hit.score
                 if category_guess is None and sig_cfg.get("type") == "category_match":
                     category_guess = extract_category_guess(hit)
+                if skill_type_guess is None and sig_cfg.get("type") == "type_match":
+                    skill_type_guess = extract_skill_type_guess(hit)
             dim_total = max(0.0, min(weight, round(dim_total, 4)))
             dim_scores.append(
                 DimensionScore(
@@ -107,6 +111,7 @@ class RuleEngine:
             max_score=self.max_score,
             verdict=EvalVerdict.needs_llm if needs_llm else verdict,
             category_guess=category_guess,
+            skill_type_guess=skill_type_guess,
             dimensions=dim_scores,
             llm_fallback_used=False,
             llm_fallback_verdict=verdict if needs_llm else None,

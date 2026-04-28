@@ -24,7 +24,7 @@ from typing import Any
 
 import httpx
 
-from skillsfactory.config import Settings, get_settings
+from skillsfactory.config import Settings, get_settings, resolve_llm_credentials
 from skillsfactory.core.evaluator.engine import RuleEngine
 from skillsfactory.logging_setup import get_logger
 from skillsfactory.models.common import EvalVerdict
@@ -207,11 +207,12 @@ class Evaluator:
 
     def _build_llm_from_settings(self) -> LLMFallback | None:
         cfg = (self._settings.value_judge or {}).get("llm_fallback", {}) or {}
-        model = cfg.get("model", "moonshot-v1-8k")
+        model = cfg.get("model") or self._settings.llm.model or "moonshot-v1-8k"
         max_tokens = int(cfg.get("max_tokens", 200))
-        api_key = self._settings.kimi_api_key or ""
-        api_base = self._settings.embedding.api_base  # same host as embeddings
-        if not api_key:
+        api_base, api_key = resolve_llm_credentials(
+            self._settings.llm, legacy_key=self._settings.kimi_api_key or ""
+        )
+        if not api_key or not api_base:
             return None
         return LLMFallback(
             LLMFallbackConfig(

@@ -1,39 +1,78 @@
 # ---------------------------------------------------------------------------
-# Eight fixed top-level categories. Small tags (tag_l2) are free-form.
-# Creator MUST pick exactly one `id` from this list when emitting a new skill.
-# Keywords are used by value_judge `category_match` signal AND by the retriever
-# as a pre-filter before the vector search.
+# SkillsFactory taxonomy — v2 (Apr 2026 refactor)
+#
+# 两条正交轴：
+#   * category (L1, 领域)   — 收敛到 6 个，本文件 `categories` 区定义
+#   * skill_type            — 动作维 (how_to / troubleshooting / best_practice /
+#                             reference)，在 models/common.py::SkillType 定义，
+#                             不出现在本 YAML 里（不是"领域分类"）
+#
+# 老字段 backend_dev / frontend_dev / business_flow / troubleshooting 保留在
+# `deprecated_aliases` 段里，仅供 from_mongo 做兼容读迁移；新 skill 禁止使用。
+# Creator/Updater Agent 必须从 `categories[].id` 里选一个 L1。
+#
+# Keywords 两个用途：
+#   * value_judge.category_match signal 的打分输入
+#   * retriever 的 L1 预过滤（双字段 allow-list）
+# 改 keywords 注意不要让两个 id 的词集大规模重叠，否则会再次触发边界咬合。
 # ---------------------------------------------------------------------------
 
 categories:
   - id: devops
     name: "DevOps 与运维"
-    keywords: [部署, docker, k8s, kubernetes, ci/cd, 监控, 日志, 告警, 容器, 镜像]
+    keywords: [部署, docker, k8s, kubernetes, ci/cd, 监控, 日志, 告警, 容器, 镜像, 流水线]
 
   - id: data_eng
     name: "数据工程"
-    keywords: [etl, 数据仓库, spark, flink, sql, 数据清洗, 数据同步, 数据建模]
+    keywords: [etl, 数据仓库, spark, flink, sql, 数据清洗, 数据同步, 数据建模, 离线计算]
 
-  - id: backend_dev
+  - id: backend
     name: "后端开发"
-    keywords: [api, 接口, 服务, trpc, grpc, 微服务, 后端, restful, rpc]
+    # v2 吸收了原 business_flow（审批/工单/流程引擎都是后端业务实现）
+    keywords:
+      - api
+      - 接口
+      - 服务
+      - trpc
+      - grpc
+      - 微服务
+      - 后端
+      - restful
+      - rpc
+      - 审批
+      - 工单
+      - crm
+      - erp
+      - 业务流程
+      - 流程引擎
+      - 工作流
 
-  - id: frontend_dev
+  - id: frontend
     name: "前端开发"
-    keywords: [react, vue, css, 组件, 页面, 前端, html, livewire, flux]
+    keywords: [react, vue, css, 组件, 页面, 前端, html, livewire, flux, tailwind, fluxui]
 
   - id: ai_agent
     name: "AI 与 Agent"
-    keywords: [llm, prompt, agent, rag, embedding, 大模型, 智能体, skill, 向量]
+    keywords: [llm, prompt, agent, rag, embedding, 大模型, 智能体, skill, 向量, chain]
 
   - id: security
     name: "安全与合规"
-    keywords: [漏洞, 加密, 鉴权, 合规, 审计, 权限, 认证, pii, 脱敏]
+    keywords: [漏洞, 加密, 鉴权, 合规, 审计, 权限, 认证, pii, 脱敏, 防护]
 
-  - id: business_flow
-    name: "业务流程"
-    keywords: [审批, 工单, crm, erp, 业务流程, 流程引擎, 工作流]
+# ---------------------------------------------------------------------------
+# 兼容读层 — from_mongo / 迁移脚本 使用；新 skill 禁用这些值。
+# 语义：key 是老值，value 是 v2 的 category id。
+#   backend_dev    → backend        （命名精简）
+#   frontend_dev   → frontend       （命名精简）
+#   business_flow  → backend        （业务流程并入后端）
+#   troubleshooting→ <inherit>      （不再是 category；迁移时按原 skill 的内容
+#                                    和关键词回填到最贴近的领域，默认 backend）
+# ---------------------------------------------------------------------------
+deprecated_aliases:
+  backend_dev: backend
+  frontend_dev: frontend
+  business_flow: backend
+  troubleshooting: backend
 
-  - id: troubleshooting
-    name: "故障排查"
-    keywords: [排查, 报错, 定位, 修复, "root cause", 故障, 异常, debug, 问题]
+# 兼容映射：老的 category=troubleshooting 同时表达了"动作维"，迁移时会把
+# skill_type 设为 `troubleshooting`。这条规则写在迁移脚本里，YAML 只做说明。

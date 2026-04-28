@@ -132,7 +132,7 @@ def test_admin_config_hides_mongo_credentials() -> None:
         assert r.status_code == 200
         body = r.json()
         assert "categories" in body
-        assert len(body["categories"]) == 8
+        assert len(body["categories"]) == 6  # v2 taxonomy: 6 canonical L1 values
         # No raw credentials should leak
         assert "password" not in body["mongo"]["uri"].lower()
 

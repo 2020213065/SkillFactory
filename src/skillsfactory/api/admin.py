@@ -27,10 +27,18 @@ async def dump_config() -> dict:
         "server": cfg.server.model_dump(),
         "mongo": {"uri": _redact(cfg.mongo.uri), "db_name": cfg.mongo.db_name},
         "embedding": {
-            "primary": cfg.embedding.primary,
-            "fallback": cfg.embedding.fallback,
+            "provider": cfg.embedding.provider,
             "model": cfg.embedding.model,
             "dim": cfg.embedding.dim,
+            "fallback": (
+                cfg.embedding.fallback.provider
+                if cfg.embedding.fallback is not None
+                else None
+            ),
+        },
+        "llm": {
+            "provider": cfg.llm.provider,
+            "model": cfg.llm.model,
         },
         "faiss": cfg.faiss.model_dump(),
         "categories": [c["id"] for c in cfg.categories],
@@ -112,6 +120,7 @@ _LIFECYCLE_DAEMONS = {
     "archiver",
     "constraint_digest",
     "git_archiver",
+    "updater",
 }
 
 

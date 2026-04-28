@@ -22,6 +22,7 @@ from skillsfactory.core.lifecycle.dedup_inspector import DedupInspector
 from skillsfactory.core.lifecycle.git_archiver import GitArchiver
 from skillsfactory.core.lifecycle.scheduler import LifecycleScheduler
 from skillsfactory.core.lifecycle.size_monitor import SizeMonitor
+from skillsfactory.core.lifecycle.updater import UpdaterAgent
 from skillsfactory.logging_setup import get_logger
 
 log = get_logger(__name__)
@@ -31,7 +32,7 @@ SKILL_UPDATED_EVENT = "skill_updated"
 
 @dataclass
 class LifecycleManager:
-    """Composite wiring the five lifecycle daemons + their scheduler."""
+    """Composite wiring the six lifecycle daemons + their scheduler."""
 
     container: Container
     scheduler: LifecycleScheduler = field(default_factory=LifecycleScheduler)
@@ -40,6 +41,7 @@ class LifecycleManager:
     archiver: Archiver = field(init=False)
     constraint_digest: ConstraintDigest = field(init=False)
     git_archiver: GitArchiver = field(init=False)
+    updater: UpdaterAgent = field(init=False)
     _started: bool = field(init=False, default=False)
 
     def __post_init__(self) -> None:
@@ -49,6 +51,7 @@ class LifecycleManager:
         self.archiver = Archiver(c)
         self.constraint_digest = ConstraintDigest(c)
         self.git_archiver = GitArchiver(c)
+        self.updater = UpdaterAgent(c)
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -77,6 +80,14 @@ class LifecycleManager:
                 "constraint_digest",
                 str(digest_cfg["cron"]),
                 self.constraint_digest.run_once,
+            )
+
+        updater_cfg = cfg.get("updater") or {}
+        if self.updater.enabled and updater_cfg.get("cron"):
+            self.scheduler.add_cron(
+                "updater",
+                str(updater_cfg["cron"]),
+                self.updater.run_once,
             )
 
         # Event-driven daemons -------------------------------------------
@@ -111,6 +122,8 @@ class LifecycleManager:
             return await self.constraint_digest.run_once()
         if name == "git_archiver":
             return await self.git_archiver.run_once()
+        if name == "updater":
+            return await self.updater.run_once()
         raise ValueError(f"unknown daemon: {name!r}")
 
     async def emit_skill_updated(self, skill_id: str) -> None:

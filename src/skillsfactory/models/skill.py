@@ -20,6 +20,8 @@ from skillsfactory.models.common import (
     FailureReasonType,
     SkillCategory,
     SkillStatus,
+    SkillType,
+    canonical_category,
     utc_now,
 )
 
@@ -79,6 +81,7 @@ class Skill(BaseModel):
     name: str = Field(..., min_length=3, max_length=64)
     description: str = Field(..., min_length=8, max_length=500)
     category: SkillCategory
+    skill_type: SkillType = SkillType.how_to  # v2 taxonomy — orthogonal action facet
     tags: list[str] = Field(default_factory=list, max_length=8)
     skill_md: str = Field(..., min_length=20)
     references: list[Reference] = Field(default_factory=list)
@@ -121,8 +124,39 @@ class Skill(BaseModel):
 
     @classmethod
     def from_mongo(cls, doc: dict[str, Any]) -> "Skill":
-        """Rehydrate from a Mongo document, tolerating the synthetic ``_id``."""
+        """Rehydrate from a Mongo document, tolerating the synthetic ``_id``.
+
+        v2 taxonomy compatibility layer
+        -------------------------------
+        Old docs may carry the deprecated ``category`` values
+        (``backend_dev`` / ``frontend_dev`` / ``business_flow`` /
+        ``troubleshooting``) and no ``skill_type`` field. We quietly normalise:
+
+        * ``category`` → the canonical v2 value via
+          :func:`canonical_category`;
+        * if the original category was ``troubleshooting`` and no
+          ``skill_type`` was stored, default ``skill_type`` to
+          :attr:`SkillType.troubleshooting`;
+        * otherwise missing ``skill_type`` defaults to :attr:`SkillType.how_to`.
+
+        This keeps Mongo writes and Python reads decoupled: we never rewrite
+        old documents in place — the migration script :mod:`scripts.migrate_categories_v2`
+        does that as a separate, idempotent pass.
+        """
         payload = {k: v for k, v in doc.items() if k != "_id"}
+
+        raw_cat = payload.get("category")
+        canonical = canonical_category(raw_cat)
+        if canonical is not None:
+            payload["category"] = canonical.value
+
+        # Infer skill_type for legacy rows that predate the v2 schema.
+        if "skill_type" not in payload or payload.get("skill_type") in (None, ""):
+            if isinstance(raw_cat, str) and raw_cat == "troubleshooting":
+                payload["skill_type"] = SkillType.troubleshooting.value
+            else:
+                payload["skill_type"] = SkillType.how_to.value
+
         return cls.model_validate(payload)
 
 
@@ -151,6 +185,7 @@ class SkillSummary(BaseModel):
     version: int
     description: str
     category: SkillCategory
+    skill_type: SkillType = SkillType.how_to
     tags: list[str] = Field(default_factory=list)
     success_rate: float = 0.0
     call_count: int = 0
@@ -168,6 +203,9 @@ class SkillSummary(BaseModel):
             category=SkillCategory(s.category)
             if not isinstance(s.category, SkillCategory)
             else s.category,
+            skill_type=SkillType(s.skill_type)
+            if not isinstance(s.skill_type, SkillType)
+            else s.skill_type,
             tags=s.tags,
             success_rate=s.usage.success_rate,
             call_count=s.usage.call_count,
@@ -203,6 +241,7 @@ class SkillCreateRequest(BaseModel):
     name: str = Field(..., min_length=3, max_length=64, pattern=r"^[a-z0-9\-]+$")
     description: str = Field(..., min_length=8, max_length=500)
     category: SkillCategory
+    skill_type: SkillType = SkillType.how_to
     tags: list[str] = Field(default_factory=list, max_length=8)
     skill_md: str = Field(..., min_length=20)
     references: list[Reference] = Field(default_factory=list)

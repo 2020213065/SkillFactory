@@ -35,6 +35,67 @@ DATA_DIR: Path = ROOT_DIR / "var"  # runtime data (faiss index, sqlite cache, ..
 
 
 # -----------------------------------------------------------------------------
+# Provider presets
+# -----------------------------------------------------------------------------
+# Preset table for OpenAI-compatible providers. Users only need to set
+# `provider: <name>` + `model: <model>`; api_base / default api_key env
+# are filled in from here.
+#
+# Any provider not in this table is treated as a generic OpenAI-compatible
+# endpoint and MUST supply its own `api_base` + `api_key_env`.
+PROVIDER_PRESETS: dict[str, dict[str, str]] = {
+    "kimi": {
+        "api_base": "https://api.moonshot.cn/v1",
+        "api_key_env": "SF_KIMI_API_KEY",
+    },
+    "openai": {
+        "api_base": "https://api.openai.com/v1",
+        "api_key_env": "SF_OPENAI_API_KEY",
+    },
+    "dashscope": {
+        # Aliyun Bailian — OpenAI-compatible shim.
+        "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "api_key_env": "SF_DASHSCOPE_API_KEY",
+    },
+    "zhipu": {
+        "api_base": "https://open.bigmodel.cn/api/paas/v4",
+        "api_key_env": "SF_ZHIPU_API_KEY",
+    },
+    # `local` = run sentence-transformers in-process; no network/key needed.
+    "local": {
+        "api_base": "",
+        "api_key_env": "",
+    },
+    # `custom` = user supplies everything explicitly in YAML.
+    "custom": {
+        "api_base": "",
+        "api_key_env": "",
+    },
+}
+
+
+def resolve_api_base(provider: str, override: str | None) -> str:
+    """Pick api_base: explicit override > preset > empty."""
+    if override:
+        return override
+    return PROVIDER_PRESETS.get(provider, {}).get("api_base", "")
+
+
+def resolve_api_key(provider: str, override_env: str | None) -> str:
+    """Read the api_key from the env variable for this provider.
+
+    Priority:
+      1. If the config explicitly names an env var (`api_key_env`), use it.
+      2. Else use the preset for this provider.
+      3. Else return empty string (caller decides what to do).
+    """
+    env_name = override_env or PROVIDER_PRESETS.get(provider, {}).get("api_key_env", "")
+    if not env_name:
+        return ""
+    return os.getenv(env_name, "") or ""
+
+
+# -----------------------------------------------------------------------------
 # YAML-backed sub-configs (parsed lazily, validated via pydantic)
 # -----------------------------------------------------------------------------
 class MongoConfig(BaseModel):
@@ -43,14 +104,85 @@ class MongoConfig(BaseModel):
 
 
 class EmbeddingConfig(BaseModel):
-    primary: str = "kimi"
-    fallback: str | None = None
+    """Embedding provider configuration — pluggable.
+
+    `provider` picks the backend. Supported out-of-the-box:
+      * ``kimi``, ``openai``, ``dashscope``, ``zhipu`` → OpenAI-compatible HTTP
+      * ``local`` → sentence-transformers (no API key, no network)
+      * ``custom`` → generic OpenAI-compatible; supply your own ``api_base``
+
+    `api_base` and `api_key_env` default to the preset for `provider`; setting
+    them in YAML overrides the preset (useful for private gateways).
+    """
+
+    provider: str = "kimi"
     model: str = "moonshot-v1-embedding"
     dim: int = 1024
-    api_base: str = "https://api.moonshot.cn/v1"
+
+    # For HTTP providers. Ignored when provider=local.
+    api_base: str | None = None            # None → lookup preset by provider
+    api_key_env: str | None = None         # None → lookup preset by provider
+
+    # Shared.
     cache_path: str = "var/embedding_cache.sqlite"
     timeout_seconds: float = 15.0
     max_retries: int = 3
+
+    # Local provider fields (only used when provider=local).
+    local_model_path: str = "sentence-transformers/all-MiniLM-L6-v2"
+    local_device: str = "cpu"              # "cpu" / "cuda" / "mps"
+    local_normalize: bool = True           # L2-normalise so IndexFlatIP works
+
+    # Optional fallback chain — same shape as this config, one level deep.
+    fallback: "EmbeddingConfig | None" = None
+
+    # ---- Legacy alias (kept for back-compat with old settings.yaml files) ---
+    # Old field name was `primary`; treat it as an alias of `provider`.
+    def __init__(self, **data: Any) -> None:
+        if "primary" in data and "provider" not in data:
+            data["provider"] = data.pop("primary")
+        else:
+            data.pop("primary", None)
+        super().__init__(**data)
+
+
+EmbeddingConfig.model_rebuild()
+
+
+class LLMConfig(BaseModel):
+    """LLM (chat / completion) provider configuration — pluggable.
+
+    Used by Creator / Split / Merge / Evaluator agents. Orthogonal to
+    :class:`EmbeddingConfig`: you can run embeddings locally and LLM on Kimi,
+    or both on OpenAI, or whatever mix you want.
+    """
+
+    provider: str = "kimi"
+    model: str = "moonshot-v1-8k"
+    api_base: str | None = None            # None → lookup preset
+    api_key_env: str | None = None         # None → lookup preset
+    timeout_seconds: float = 30.0
+    max_retries: int = 1
+
+
+def resolve_llm_credentials(
+    cfg: "LLMConfig",
+    *,
+    legacy_key: str = "",
+) -> tuple[str, str]:
+    """Resolve ``(api_base, api_key)`` for an LLM call.
+
+    Order of precedence for the key:
+      1. Explicit ``cfg.api_key_env`` → env var.
+      2. Provider preset env (e.g. SF_KIMI_API_KEY for provider=kimi).
+      3. ``legacy_key`` (the old ``settings.kimi_api_key`` field) — only used
+         when the provider is ``kimi`` to preserve back-compat.
+    """
+    api_base = resolve_api_base(cfg.provider, cfg.api_base)
+    api_key = resolve_api_key(cfg.provider, cfg.api_key_env)
+    if not api_key and cfg.provider == "kimi" and legacy_key:
+        api_key = legacy_key
+    return api_base, api_key
 
 
 class FaissConfig(BaseModel):
@@ -83,15 +215,19 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # --- Secrets ---
-    kimi_api_key: str = ""
-    mongo_uri: str | None = None  # overrides yaml if set
+    # --- Secrets: explicit env vars we always expose for convenience --------
+    # These are LEGACY / WELL-KNOWN slots. Individual provider keys are read
+    # lazily via resolve_api_key(provider, env_name) so users can just set
+    # SF_OPENAI_API_KEY / SF_DASHSCOPE_API_KEY / ... without touching code.
+    kimi_api_key: str = ""                  # legacy, still exposed
+    mongo_uri: str | None = None            # overrides yaml if set
 
     # --- Structural (filled in from YAML during post-init) ---
     tenant_id: str = "default"
     server: ServerConfig = Field(default_factory=ServerConfig)
     mongo: MongoConfig = Field(default_factory=MongoConfig)
     embedding: EmbeddingConfig = Field(default_factory=EmbeddingConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
     faiss: FaissConfig = Field(default_factory=FaissConfig)
 
     # --- Raw YAML dicts (exposed for modules that consume them directly) ---
@@ -109,6 +245,16 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise ValueError(f"YAML at {path} must be a mapping, got {type(data).__name__}")
     return data
+
+
+def _build_embedding_config(data: dict[str, Any]) -> EmbeddingConfig:
+    """Build :class:`EmbeddingConfig`, recursively resolving ``fallback``."""
+    data = dict(data)  # don't mutate caller's dict
+    fb = data.pop("fallback", None)
+    cfg = EmbeddingConfig(**data)
+    if isinstance(fb, dict) and fb:
+        cfg.fallback = _build_embedding_config(fb)
+    return cfg
 
 
 @lru_cache(maxsize=1)
@@ -131,7 +277,8 @@ def get_settings() -> Settings:
         tenant_id=main_yaml.get("tenant_id", "default"),
         server=ServerConfig(**main_yaml.get("server", {})),
         mongo=MongoConfig(**main_yaml.get("mongo", {})),
-        embedding=EmbeddingConfig(**main_yaml.get("embedding", {})),
+        embedding=_build_embedding_config(main_yaml.get("embedding", {})),
+        llm=LLMConfig(**main_yaml.get("llm", {})),
         faiss=FaissConfig(**main_yaml.get("faiss", {})),
         value_judge=value_judge_yaml.get("value_judge", {}),
         trigger=trigger_yaml.get("trigger", {}),
